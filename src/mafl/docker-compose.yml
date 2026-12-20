@@ -1,0 +1,153 @@
+# ============================================================
+# Mafl 0.15.4 for TOS 7 (#1053)
+# - Upstream: https://mafl.hywax.space/
+#   (MIT, see upstream-LICENSE.txt; source at
+#   https://github.com/hywax/mafl).
+#   Image: hywax/mafl:v0.15.4 on Docker Hub.
+# - Image facts (measured 2026-12-20 via the Hub + registry
+#   APIs, both arches): amd64 48,200,182 B
+#   sha256:8f0d1b181b4f316b4474461f2e7f7239a978c59b8d8242d59b57a983f1444029,
+#   arm64 48,473,301 B
+#   sha256:dac4de350b986d7554f287d23bbc7f7da84404d0a897b06cfc0436000e2230ba;
+#   manifest index sha256:2c89020be334b341da41a6b95830b1b52b1b9f43c9f16d09c0ab4e9dad3ea4ad.
+#   The version tag v0.15.4 is pinned; latest is prohibited.
+#   NOTE: v0.15.4 (2024-07-13) is still the latest stable
+#   release (GitHub API releases/latest, 2026-12-20); there
+#   is no newer stable tag. The repo itself is alive (last
+#   push 2026-06-07). The image has not been updated since
+#   2024-07-13 — disclosed, not hidden (see research §8).
+# - License: MIT (GitHub API license field + image OCI label
+#   + LICENSE raw text, sha256 09ed92b9...; see research §2).
+#   No carve-out, no sponsor token, no paywall.
+# - Single container, one public port: 3000 inside, 19668 on
+#   the NAS, TCP only. No database (config is a YAML file;
+#   the pool/inventory note saying "SQLite" is wrong — see
+#   research §3). No external service required.
+# - Data: /app/data holds config.yml only (Nitro fs storage,
+#   base ./data, cwd /app). The server only READS config.yml;
+#   the main/updates storages are in-memory, so nothing else
+#   is written to disk at runtime. /app/data lives under the
+#   app data folder.
+# - Non-root: the stock entrypoint is the node image's
+#   docker-entrypoint.sh, which only execs the command (no
+#   chown/useradd/gosu), and the server writes nothing to
+#   /app at runtime, so user: 1000:1000 works with the stock
+#   entrypoint. The inline wrapper below only seeds a starter
+#   config.yml on first start (when /app/data is writable)
+#   and then execs the stock Cmd. No root process remains.
+#   See research §4.
+# - Secrets (F10): no literal secret is baked into this
+#   file. The starter config.yml contains no API key. Service
+#   cards that need a key (e.g. OpenWeatherMap) take the
+#   user's own key from config.yml, and the server strips
+#   secrets before sending settings to the browser.
+# - Auth: NONE upstream (no login, no accounts, no default
+#   credentials). Keep port 19668 on a trusted LAN only and
+#   never expose it to the internet. Disclosed in .lang and
+#   Remarks (S4/G8).
+# - External connections (C8, see research §6): no telemetry.
+#   Update check (checkUpdates, default true) queries
+#   api.github.com for the latest Mafl release; disable with
+#   checkUpdates: false in config.yml. Service cards contact
+#   their own services only when the user adds them
+#   (ip-api.com for the IP card, api.openweathermap.org for
+#   the weather card with the user's own key). Icons by name
+#   may load from the Iconify CDN (api.iconify.design) —
+#   to be confirmed at boot check. The web UI is plain HTTP.
+# - Local icons (/app/public/icons, /app/public/favicons) are
+#   NOT bind-mounted in this version: the image may ship
+#   default icons there, and mounting an empty dir over them
+#   could hide the defaults. The boot check inspects the
+#   rootfs; if both dirs are empty, a later version may add
+#   the volumes. See research §3/§8.
+# - /tmp is intentionally NOT bind-mounted: the image's own
+#   /tmp stays writable for Node's runtime use.
+# - Image is small (~48 MB compressed). No stack-pull
+#   capacity concern.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: hywax/mafl:v0.15.4
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/app/data
+    ports:
+      - "19668:3000"
+    # Inline entrypoint (boot-checked runtime text, see
+    # research/terramaster-apps-1053.md section 4).
+    # Seeds a starter config.yml on first start only, then
+    # execs the stock Cmd (node /app/server/index.mjs).
+    # The stock entrypoint (node image's
+    # docker-entrypoint.sh) only execs its arguments, so
+    # replacing it with this thin wrapper changes nothing
+    # about how the server runs. Written in /bin/sh (ash):
+    # the node:alpine base image has NO bash. Uses no dollar sign
+    # at all (TOS interpolation safety) and no heredoc
+    # (YAML block-scalar safety); the seed file is built
+    # with printf lines. D18: when /app/data is not
+    # writable (review lab, root-owned appdata) and no
+    # config.yml exists, the server must NOT be started
+    # against the empty /app/data: upstream loadConfig()
+    # returns the built-in default WITH error "Config not
+    # found", and the homepage SSR throws a 500 on
+    # settings.error (bootcheck wave161 run 1, reproduced
+    # twice; /api/health and /api/settings stay 200). The
+    # Nitro fs storage base is baked into the built server
+    # as the absolute path /app/data (runtime.mjs L9827),
+    # so changing cwd does NOT redirect it (wave161 run 3
+    # proved the cd fallback fails). The wrapper therefore
+    # copies /app/server (4.9 MB) to /tmp/mafl-live/server,
+    # symlinks /app/public there (assets resolve relative
+    # to the server entry), seds the baked base to
+    # /tmp/mafl-live/data in the COPY, seeds the same
+    # starter config into /tmp/mafl-live/data, and runs
+    # the copy. The image itself is untouched. The live
+    # config is not persisted across container recreation;
+    # once /app/data is writable the user can place their
+    # own config.yml there and it is used.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        #!/bin/sh
+        # Mafl 0.15.4 inline entrypoint (config seeder).
+        set -eu
+        mkdir -p /app/data 2>/dev/null || true
+        if [ ! -f /app/data/config.yml ]; then
+          if touch /app/data/.wprobe 2>/dev/null; then
+            rm -f /app/data/.wprobe
+            printf '%s\n' 'title: My Home Page' 'services:' '  Home:' '    - title: Mafl on GitHub' '      description: Source code and documentation' '      link: https://github.com/hywax/mafl' '      icon:' '        name: simple-icons:github' '        wrap: true' "        color: '#609966'" > /app/data/config.yml
+          else
+            rm -rf /tmp/mafl-live
+            mkdir -p /tmp/mafl-live/data
+            printf '%s\n' 'title: My Home Page' 'services:' '  Home:' '    - title: Mafl on GitHub' '      description: Source code and documentation' '      link: https://github.com/hywax/mafl' '      icon:' '        name: simple-icons:github' '        wrap: true' "        color: '#609966'" > /tmp/mafl-live/data/config.yml
+            cp -r /app/server /tmp/mafl-live/server
+            ln -sfn /app/public /tmp/mafl-live/public
+            sed -i 's|/app/data|/tmp/mafl-live/data|g' /tmp/mafl-live/server/chunks/runtime.mjs
+            exec node /tmp/mafl-live/server/index.mjs
+          fi
+        fi
+        exec node /app/server/index.mjs
+    # Healthcheck: the image ships its own HEALTHCHECK with
+    # the same command (node /app/extra/healthcheck.mjs,
+    # GET http://localhost:3000/api/health, 200 = healthy).
+    # Repeat it here so TOS sees it too. The probe hardcodes
+    # port 3000, which is the container port, so it is
+    # correct inside the container.
+    healthcheck:
+      test: ["CMD", "node", "/app/extra/healthcheck.mjs"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 19668
+    protocol: http
